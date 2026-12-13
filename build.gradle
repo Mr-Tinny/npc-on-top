@@ -1,0 +1,34 @@
+plugins {
+    id 'java'
+}
+
+repositories {
+    maven {
+        url = 'https://repo.runelite.net'
+        content { includeGroupByRegex('net[.]runelite.*') }
+    }
+    mavenCentral()
+}
+
+def runeliteVersion = '1.13.10'
+
+dependencies {
+    compileOnly "net.runelite:client:$runeliteVersion"
+    testImplementation "net.runelite:client:$runeliteVersion"
+    testImplementation "net.runelite:jshell:$runeliteVersion"
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release.set(11)
+}
+
+tasks.named('jar') {
+    from 'runelite-plugin.properties'
+}
+
+tasks.register('run', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.npcforeground.DevLauncher'
+    args '--developer-mode'
+}
