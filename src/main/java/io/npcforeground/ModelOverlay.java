@@ -3,9 +3,8 @@ package io.npcforeground;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
-import java.util.List;
 import net.runelite.api.Client;
 import net.runelite.api.Model;
 import net.runelite.api.NPC;
@@ -20,27 +19,38 @@ final class ModelOverlay
         Comparator.comparingDouble((Face face) -> face.depth).reversed();
     private static final int[] PALETTE = buildPalette();
     private final Client client;
+    private int[] x = new int[0];
+    private int[] y = new int[0];
+    private double[] depth = new double[0];
+    private final int[] xs = new int[3];
+    private final int[] ys = new int[3];
+    private Face[] faces = new Face[0];
+    // Sort references separately so each reusable face stays in its original slot.
+    private Face[] orderedFaces = new Face[0];
 
     ModelOverlay(Client client)
     {
         this.client = client;
     }
 
-    void draw(Graphics2D graphics, WorldView view, NPC npc)
+    Rectangle draw(Graphics2D graphics, WorldView view, NPC npc, LocalPoint point, Rectangle clip)
     {
         Model model = npc.getModel();
         if (model == null)
         {
-            return;
+            return null;
         }
 
-        LocalPoint point = npc.getLocalLocation();
         int height = Perspective.getFootprintTileHeight(client, point, view.getPlane(),
             npc.getFootprintSize()) - npc.getAnimationHeightOffset();
         int orientation = npc.getCurrentOrientation();
         int count = model.getVerticesCount();
-        int[] x = new int[count];
-        int[] y = new int[count];
+        if (x.length < count)
+        {
+            x = new int[count];
+            y = new int[count];
+            depth = new double[count];
+        }
         float[] modelX = model.getVerticesX();
         float[] modelY = model.getVerticesZ();
         float[] modelZ = model.getVerticesY();
@@ -49,10 +59,10 @@ final class ModelOverlay
 
         double yaw = (client.getCameraYaw() + orientation) * ANGLE_UNIT;
         double pitch = client.getCameraPitch() * ANGLE_UNIT;
-        double depthX = -Math.sin(yaw) * Math.cos(pitch);
-        double depthY = Math.cos(yaw) * Math.cos(pitch);
+        double pitchCos = Math.cos(pitch);
+        double depthX = -Math.sin(yaw) * pitchCos;
+        double depthY = Math.cos(yaw) * pitchCos;
         double depthZ = Math.sin(pitch);
-        double[] depth = new double[count];
         for (int i = 0; i < count; i++)
         {
             depth[i] = modelX[i] * depthX + modelY[i] * depthY + modelZ[i] * depthZ;
@@ -65,31 +75,72 @@ final class ModelOverlay
         int[] second = model.getFaceColors2();
         int[] third = model.getFaceColors3();
         byte[] transparency = model.getFaceTransparencies();
-        Rectangle clip = graphics.getClipBounds();
-        List<Face> faces = new ArrayList<>();
-        for (int i = 0; i < model.getFaceCount(); i++)
+        int right = clip.x + clip.width;
+        int bottom = clip.y + clip.height;
+        int drawLeft = right;
+        int drawTop = bottom;
+        int drawRight = clip.x;
+        int drawBottom = clip.y;
+        int visibleFaces = 0;
+        int faceCount = model.getFaceCount();
+        for (int i = 0; i < faceCount; i++)
         {
             int opacity = transparency == null ? 255 : 255 - Byte.toUnsignedInt(transparency[i]);
-            if (third[i] == -2 || opacity <= 1 || !frontFacing(x, y, a[i], b[i], c[i])
-                || !intersectsClip(clip, x, y, a[i], b[i], c[i]))
+            int firstVertex = a[i];
+            int secondVertex = b[i];
+            int thirdVertex = c[i];
+            if (third[i] == -2 || opacity <= 1 || !frontFacing(x, y, firstVertex, secondVertex, thirdVertex))
             {
                 continue;
             }
+            int left = Math.min(x[firstVertex], Math.min(x[secondVertex], x[thirdVertex]));
+            int top = Math.min(y[firstVertex], Math.min(y[secondVertex], y[thirdVertex]));
+            int maxX = Math.max(x[firstVertex], Math.max(x[secondVertex], x[thirdVertex]));
+            int maxY = Math.max(y[firstVertex], Math.max(y[secondVertex], y[thirdVertex]));
+            if (maxX < clip.x || left >= right || maxY < clip.y || top >= bottom)
+            {
+                continue;
+            }
+            drawLeft = Math.min(drawLeft, left);
+            drawTop = Math.min(drawTop, top);
+            drawRight = Math.max(drawRight, maxX);
+            drawBottom = Math.max(drawBottom, maxY);
 
             int color = PALETTE[first[i] & 0xffff];
             if (third[i] >= 0)
             {
                 color = average(color, PALETTE[second[i] & 0xffff], PALETTE[third[i] & 0xffff]);
             }
-            faces.add(new Face(i, depth[a[i]] + depth[b[i]] + depth[c[i]],
-                new Color((opacity << 24) | color, true)));
+            if (visibleFaces == faces.length)
+            {
+                int capacity = Math.max(64, faces.length * 2);
+                faces = Arrays.copyOf(faces, capacity);
+                orderedFaces = Arrays.copyOf(orderedFaces, capacity);
+            }
+            Face face = faces[visibleFaces];
+            if (face == null)
+            {
+                face = new Face();
+                faces[visibleFaces] = face;
+            }
+            face.index = i;
+            face.depth = depth[firstVertex] + depth[secondVertex] + depth[thirdVertex];
+            int argb = (opacity << 24) | color;
+            if (face.color == null || face.color.getRGB() != argb)
+            {
+                face.color = new Color(argb, true);
+            }
+            orderedFaces[visibleFaces++] = face;
         }
 
-        faces.sort(BACK_TO_FRONT);
-        int[] xs = new int[3];
-        int[] ys = new int[3];
-        for (Face face : faces)
+        if (visibleFaces == 0)
         {
+            return null;
+        }
+        Arrays.sort(orderedFaces, 0, visibleFaces, BACK_TO_FRONT);
+        for (int faceIndex = 0; faceIndex < visibleFaces; faceIndex++)
+        {
+            Face face = orderedFaces[faceIndex];
             int i = face.index;
             xs[0] = x[a[i]];
             xs[1] = x[b[i]];
@@ -100,15 +151,11 @@ final class ModelOverlay
             graphics.setColor(face.color);
             graphics.fillPolygon(xs, ys, 3);
         }
-    }
-
-    static boolean intersectsClip(Rectangle clip, int[] x, int[] y, int a, int b, int c)
-    {
-        return clip == null
-            || (Math.max(x[a], Math.max(x[b], x[c])) >= clip.x
-                && Math.min(x[a], Math.min(x[b], x[c])) < clip.x + clip.width
-                && Math.max(y[a], Math.max(y[b], y[c])) >= clip.y
-                && Math.min(y[a], Math.min(y[b], y[c])) < clip.y + clip.height);
+        drawLeft = Math.max(drawLeft, clip.x);
+        drawTop = Math.max(drawTop, clip.y);
+        drawRight = Math.min(drawRight, right - 1);
+        drawBottom = Math.min(drawBottom, bottom - 1);
+        return new Rectangle(drawLeft, drawTop, drawRight - drawLeft + 1, drawBottom - drawTop + 1);
     }
 
     private static int[] buildPalette()
@@ -160,15 +207,8 @@ final class ModelOverlay
 
     private static final class Face
     {
-        private final int index;
-        private final double depth;
-        private final Color color;
-
-        Face(int index, double depth, Color color)
-        {
-            this.index = index;
-            this.depth = depth;
-            this.color = color;
-        }
+        private int index;
+        private double depth;
+        private Color color;
     }
 }
