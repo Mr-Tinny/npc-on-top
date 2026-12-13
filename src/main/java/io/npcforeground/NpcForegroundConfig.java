@@ -30,7 +30,7 @@ public interface NpcForegroundConfig extends Config
         description = "Choose which NPCs can appear in front of overlapping players.", position = 0)
     default Scope scope()
     {
-        return Scope.ARDOUGNE_KNIGHTS;
+        return Scope.ALL_NPCS;
     }
 
     @ConfigItem(keyName = "excludeFriends", name = "Exclude friends",
